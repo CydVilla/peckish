@@ -20,6 +20,7 @@ import {
   redactGuestTokens,
   stripUiFields,
   DdCliError,
+  retryAfterSeconds,
 } from "./ddcli.js";
 import {
   checkScheduledTime,
@@ -27,9 +28,9 @@ import {
   previewProblems,
   refusedScheduledTime,
   SCHEDULED_TIME_REFUSED,
-  truncatedMenuTotal,
   summarizeWindows,
 } from "./preview.js";
+import { interleave, mapLimit, matchDish, menuGaps } from "./dishes.js";
 import { guestToken, rememberGuest, listGuests, forgetCart } from "./guests.js";
 import { addPreference, removePreference, listPreferences } from "./prefs.js";
 import { confirmOrderPlacement, confirmAction } from "./confirm.js";
@@ -367,6 +368,120 @@ async function addressMismatch(cart_uuid: string, quoted: unknown): Promise<stri
   }
 }
 
+/**
+ * find_dish limits: each store is one menu call, and DoorDash rate-limits per
+ * user. Seen live 2026-12-21: about 50 calls in 20 seconds, five at a time,
+ * got a 23-second block that also asked for no parallel calls, and on the order
+ * of 100 menu reads within the hour got a 17-minute one. Ordering may share that
+ * allowance, so a search stays small.
+ */
+const DEFAULT_DISH_STORES = 10;
+const MAX_DISH_STORES = 15;
+const DISH_CONCURRENCY = 2;
+const DISH_MATCHES_PER_STORE = 5;
+
+/**
+ * Recent find_dish reads, so asking again (after a rate limit, or for a second
+ * dish) doesn't fetch the same menus. Only find_dish uses it: get_menu and
+ * everything that leads to a cart always read fresh.
+ */
+const DISH_CACHE_MS = 5 * 60_000;
+const DISH_CACHE_MAX = 60;
+const dishCache = new Map<string, { at: number; value: Record<string, unknown> }>();
+
+/** When DoorDash's last rate limit ends; find_dish sends nothing before then. */
+let dishPausedUntil = 0;
+const DEFAULT_PAUSE_S = 60; // when a refusal names no wait
+
+/** Only for tests: forget cached reads and any pause. */
+export function resetDishCache(): void {
+  dishCache.clear();
+  dishPausedUntil = 0;
+}
+
+const rateLimitPause = () =>
+  new DdCliError(
+    `DoorDash is rate-limiting this account. Retry after ${Math.ceil((dishPausedUntil - Date.now()) / 1000)} seconds.`,
+    undefined,
+    "rate_limited",
+  );
+
+const isRateLimit = (err: unknown) => err instanceof DdCliError && err.code === "rate_limited";
+
+type Read = (args: string[]) => Promise<Record<string, unknown>>;
+const readOnce: Read = (args) => ddJson(args, { retryOnce: true });
+
+const readCached: Read = async (args) => {
+  const key = JSON.stringify(args);
+  const hit = dishCache.get(key);
+  if (hit && Date.now() - hit.at < DISH_CACHE_MS) return hit.value;
+  if (Date.now() < dishPausedUntil) throw rateLimitPause();
+  let value: Record<string, unknown>;
+  try {
+    value = await readOnce(args);
+  } catch (err) {
+    if (isRateLimit(err)) {
+      dishPausedUntil = Date.now() + (retryAfterSeconds(err) ?? DEFAULT_PAUSE_S) * 1000;
+      throw rateLimitPause();
+    }
+    throw err;
+  }
+  dishCache.delete(key); // re-insert, so the oldest entry is always first
+  dishCache.set(key, { at: Date.now(), value });
+  if (dishCache.size > DISH_CACHE_MAX) dishCache.delete(dishCache.keys().next().value!);
+  return value;
+};
+
+/** Restaurant search, shared by search_restaurants and find_dish. */
+async function searchStores({
+  query,
+  lat,
+  lng,
+  address_id,
+  limit,
+  dashpass_only,
+  price_tier,
+  distance_preference,
+  max_eta_minutes,
+}: Record<string, any>, read: Read = readOnce) {
+  const args = ["search", "-q", String(query)];
+  const location = await locationArgs({ address_id, lat, lng });
+  args.push(...location.args, "--limit", String(limit ?? 8));
+  // dd-cli >=0.2.5 filters. Passed through only when the model asked for
+  // one, so an older binary never sees a flag it can't parse unprompted.
+  if (dashpass_only) args.push("--dashpass-only");
+  for (const tier of (price_tier as number[]) ?? []) args.push("--price-tier", String(tier));
+  if (distance_preference) args.push("--distance-preference", String(distance_preference));
+  if (max_eta_minutes != null) args.push("--max-eta-minutes", String(max_eta_minutes));
+
+  const res = await read(args);
+  const stores = ((res.stores as any[]) ?? []).map((s) => ({
+    store_id: s.store_id,
+    name: s.name,
+    distance: s.distance,
+    delivery_time: s.delivery_time,
+    rating: s.rating,
+    review_count: s.review_count,
+    ...(String(s.is_link_out) === "True" || s.is_link_out === true
+      ? { is_link_out: true }
+      : {}),
+    // dd-cli >=0.2.5 pickup availability, per store.
+    ...(s.offers_pickup != null ? { offers_pickup: s.offers_pickup } : {}),
+    ...(s.asap_pickup_availability != null
+      ? { asap_pickup_availability: s.asap_pickup_availability }
+      : {}),
+    ...(s.scheduled_pickup_availability != null
+      ? { scheduled_pickup_availability: s.scheduled_pickup_availability }
+      : {}),
+    ...(s.next_open_time_asap_pickup_ms != null
+      ? { next_open_time_asap_pickup_ms: s.next_open_time_asap_pickup_ms }
+      : {}),
+    ...carryThrough(s),
+  }));
+  for (const s of stores) noteStoreAddress(s.store_id, address_id);
+  return { stores, searched_near: location.searched_near };
+}
+
 type Handler = (input: Record<string, any>) => Promise<string>;
 
 export const toolHandlers: Record<string, Handler> = {
@@ -433,53 +548,126 @@ export const toolHandlers: Record<string, Handler> = {
     });
   },
 
-  async search_restaurants({
-    query,
-    lat,
-    lng,
+  async search_restaurants(input) {
+    return j(await searchStores(input));
+  },
+
+  async find_dish({
+    dish,
+    also_match,
+    extra_searches,
+    max_stores,
     address_id,
-    limit,
     dashpass_only,
     price_tier,
     distance_preference,
     max_eta_minutes,
   }) {
-    const args = ["search", "-q", String(query)];
-    const location = await locationArgs({ address_id, lat, lng });
-    args.push(...location.args, "--limit", String(limit ?? 8));
-    // dd-cli >=0.2.5 filters. Passed through only when the model asked for
-    // one, so an older binary never sees a flag it can't parse unprompted.
-    if (dashpass_only) args.push("--dashpass-only");
-    for (const tier of (price_tier as number[]) ?? []) args.push("--price-tier", String(tier));
-    if (distance_preference) args.push("--distance-preference", String(distance_preference));
-    if (max_eta_minutes != null) args.push("--max-eta-minutes", String(max_eta_minutes));
+    const terms = [dish, ...((also_match as string[]) ?? [])].map(String).filter((t) => t.trim());
+    if (!terms.length) return j({ success: false, error: "Name the dish to look for." });
+    const queries = [...new Set([String(dish), ...((extra_searches as string[]) ?? []).slice(0, 3).map(String)])];
+    const cap = Math.min(Math.max(Number(max_stores ?? DEFAULT_DISH_STORES), 1), MAX_DISH_STORES);
 
-    const res = await ddJson(args, { retryOnce: true });
-    const stores = ((res.stores as any[]) ?? []).map((s) => ({
-      store_id: s.store_id,
-      name: s.name,
-      distance: s.distance,
-      delivery_time: s.delivery_time,
-      rating: s.rating,
-      review_count: s.review_count,
-      ...(String(s.is_link_out) === "True" || s.is_link_out === true
-        ? { is_link_out: true }
+    // Resolved once up front, so parallel searches don't each look it up.
+    if (!address_id) await getDefaultAddress();
+    const searches = await mapLimit(queries, DISH_CONCURRENCY, (query) =>
+      searchStores(
+        { query, limit: cap, address_id, dashpass_only, price_tier, distance_preference, max_eta_minutes },
+        readCached,
+      ),
+    );
+    const found = searches.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+    if (!found.length) throw (searches[0] as PromiseRejectedResult).reason;
+
+    const byId = new Map<string, Record<string, any>>();
+    // The dish's own search gets every other slot; the cuisine searches share
+    // the rest, so widening the net can't crowd out the likeliest places.
+    const lists = searches.map((r) => (r.status === "fulfilled" ? (r.value.stores as Record<string, any>[]) : []));
+    for (const s of interleave([lists[0], interleave(lists.slice(1))]))
+      if (!s.is_link_out && !byId.has(String(s.store_id))) byId.set(String(s.store_id), s);
+    const stores = [...byId.values()].slice(0, cap);
+
+    const addressArgs = await addressIdArgs(address_id);
+    const menus = await mapLimit(stores, DISH_CONCURRENCY, (s) =>
+      readCached(["menu", "--store-id", String(s.store_id), ...addressArgs]),
+    );
+    // Every menu failing is one problem (sign-in, network), not N missing dishes.
+    if (stores.length && menus.every((m) => m.status === "rejected"))
+      throw (menus[0] as PromiseRejectedResult).reason;
+
+    const results: Array<Record<string, any>> = [];
+    const not_on_menu: string[] = [];
+    const could_not_confirm: Array<Record<string, unknown>> = [];
+    const menu_failed: string[] = [];
+    const not_checked: string[] = [];
+    menus.forEach((m, i) => {
+      const s = stores[i];
+      if (m.status === "rejected")
+        return void (isRateLimit(m.reason) ? not_checked : menu_failed).push(s.name);
+      const menu = m.value as Record<string, any>;
+      const gaps = menuGaps(menu);
+      const matches = ((menu.items as MenuItemWire[]) ?? [])
+        .map((it) => ({ it, matched_in: matchDish(it, terms) }))
+        .filter((x) => x.matched_in)
+        .sort(
+          (a, b) =>
+            Number(a.it.is_orderable === false) - Number(b.it.is_orderable === false) ||
+            Number(a.matched_in !== "name") - Number(b.matched_in !== "name") ||
+            Number(a.it.price ?? Infinity) - Number(b.it.price ?? Infinity),
+        );
+      if (!matches.length) {
+        if (gaps) could_not_confirm.push({ store_id: s.store_id, name: s.name, ...gaps });
+        else not_on_menu.push(s.name);
+        return;
+      }
+      results.push({
+        store_id: s.store_id,
+        name: s.name,
+        distance: s.distance,
+        delivery_time: s.delivery_time,
+        rating: s.rating,
+        review_count: s.review_count,
+        menu_id: menu.menu_id,
+        store_is_open: menu.store_is_open,
+        ...(menu.store_is_open === false ? { store_next_open_time: menu.store_next_open_time } : {}),
+        ...(menu.promotions?.length ? { promotions: menu.promotions } : {}),
+        match_count: matches.length,
+        matches: matches
+          .slice(0, DISH_MATCHES_PER_STORE)
+          .map(({ it, matched_in }) => ({ ...trimMenuItem(it), matched_in })),
+        ...(gaps ? { menu_incomplete: gaps } : {}),
+      });
+    });
+    const limited = [...searches, ...menus].some((r) => r.status === "rejected" && isRateLimit(r.reason));
+    const pauseMinutes = Math.max(1, Math.ceil((dishPausedUntil - Date.now()) / 60_000));
+
+    // Cheapest first, by the best match a store can actually sell.
+    const rank = (r: Record<string, any>) => {
+      const m = r.matches[0];
+      return [Number(m.is_orderable === false), Number(m.matched_in !== "name"), Number(m.price ?? Infinity)];
+    };
+    results.sort((a, b) => {
+      const [x, y] = [rank(a), rank(b)];
+      return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+    });
+
+    return j({
+      dish,
+      searched_near: found[0].searched_near,
+      menus_checked: menus.filter((m) => m.status === "fulfilled").length,
+      stores: results,
+      not_on_menu,
+      ...(could_not_confirm.length ? { could_not_confirm } : {}),
+      ...(menu_failed.length ? { menu_failed } : {}),
+      ...(limited
+        ? {
+            not_checked,
+            rate_limited: `DoorDash asked for a pause of about ${pauseMinutes} minute${pauseMinutes === 1 ? "" : "s"}, so this is a partial answer: say so. After the pause, the same find_dish call checks the rest. Avoid other DoorDash lookups until then.`,
+          }
         : {}),
-      // dd-cli >=0.2.5 pickup availability, per store.
-      ...(s.offers_pickup != null ? { offers_pickup: s.offers_pickup } : {}),
-      ...(s.asap_pickup_availability != null
-        ? { asap_pickup_availability: s.asap_pickup_availability }
-        : {}),
-      ...(s.scheduled_pickup_availability != null
-        ? { scheduled_pickup_availability: s.scheduled_pickup_availability }
-        : {}),
-      ...(s.next_open_time_asap_pickup_ms != null
-        ? { next_open_time_asap_pickup_ms: s.next_open_time_asap_pickup_ms }
-        : {}),
-      ...carryThrough(s),
-    }));
-    for (const s of stores) noteStoreAddress(s.store_id, address_id);
-    return j({ stores, searched_near: location.searched_near });
+      ...(found.length < queries.length ? { searches_failed: queries.length - found.length } : {}),
+      note: "Menu prices before fees, tax and tip; sizes and combos differ, so compare like with like and use preview_order for a real total. Only the stores checked here are covered. A store in could_not_confirm may still sell the dish: DoorDash cut its menu short.",
+    });
   },
 
   async get_menu({ store_id, filter, address_id }) {
@@ -499,8 +687,7 @@ export const toolHandlers: Record<string, Handler> = {
           it.category?.toLowerCase().includes(needle),
       );
     }
-    const storeTotal = truncatedMenuTotal(res.message);
-    const missing = storeTotal != null && storeTotal > total ? storeTotal - total : 0;
+    const gaps = menuGaps(res);
     let note: string | undefined;
     if (items.length > MENU_ITEM_CAP) {
       note = `showing ${MENU_ITEM_CAP} of ${items.length} matching items — pass a narrower filter to see the rest`;
@@ -517,10 +704,12 @@ export const toolHandlers: Record<string, Handler> = {
       store_next_open_time: res.store_next_open_time,
       total_items: total,
       returned_items: items.length,
-      ...(missing
+      ...(gaps
         ? {
-            missing_items: missing,
-            incomplete_note: `DoorDash sent only ${total} of this store's ${storeTotal} items. An item that isn't listed may still be sold here: say the menu came back incomplete rather than that the store doesn't have it. Past orders (get_order_history, reorder) can still reach it.`,
+            ...gaps,
+            // The full menu is only on DoorDash's own page; dd-cli can't fetch it.
+            store_url: res.store_url,
+            incomplete_note: `DoorDash left ${gaps.missing_items || "some"} of this store's items out, and nothing in unlisted_categories was sent. The whole menu can't be fetched here; store_url shows it. An item that isn't listed may still be sold here: say the menu came back incomplete rather than that the store doesn't have it. Past orders (get_order_history, reorder) can still reach it.`,
           }
         : {}),
       // Store-level promotions and order-ahead windows (dd-cli >=0.2.4/0.2.5).
@@ -1463,9 +1652,45 @@ const RAW_TOOLS: Anthropic.Tool[] = [
     },
   },
   {
+    name: "find_dish",
+    description:
+      "Find a specific dish across nearby restaurants and compare menu prices in one call. Use for 'who has shawarma?' or 'cheapest pad thai near me' instead of search_restaurants plus several get_menu calls: search matches cuisine, not menus, so it returns places that don't sell the dish. Reads up to max_stores menus and returns stores with matching items (item_id, menu_id, price), cheapest first, plus not_on_menu, not_checked (when DoorDash rate-limits) and could_not_confirm (DoorDash cut that menu short — never say those stores don't have it). Restaurants only; for a grocery or retail item use find_item_across_retailers.",
+    input_schema: {
+      type: "object",
+      properties: {
+        dish: str("The dish, in as few words as identify it, e.g. 'shawarma' or 'pad thai'"),
+        also_match: {
+          type: "array",
+          description: "Other names or spellings a menu might use, e.g. ['shawerma', 'doner'] — only ones the user would accept as the same dish",
+          items: { type: "string" },
+        },
+        extra_searches: {
+          type: "array",
+          description: "Up to 3 cuisine searches that widen which restaurants are checked, e.g. ['mediterranean', 'halal']. Recommended: the dish name alone often misses places that sell it",
+          items: { type: "string" },
+        },
+        max_stores: int("How many menus to read (default 10, max 15). DoorDash rate-limits these reads, so raise it only when the first pass came up short"),
+        address_id: str("Search from a saved address (list_addresses); omit for the default address"),
+        dashpass_only: bool("Only DashPass stores"),
+        price_tier: {
+          type: "array",
+          description: "Price tiers to include, 1 (cheapest) to 4",
+          items: { type: "integer" },
+        },
+        distance_preference: {
+          type: "string",
+          enum: ["nearby", "balanced", "broad"],
+          description: "How far to look",
+        },
+        max_eta_minutes: int("Drop stores whose estimated delivery exceeds this many minutes"),
+      },
+      required: ["dish"],
+    },
+  },
+  {
     name: "get_menu",
     description:
-      "Fetch a restaurant's menu: returns menu_id (needed for cart adds and item details), store_is_open, the store's active promotions and which items qualify, order-ahead/schedule-ahead windows, and items with item_id, name, description, price, category, has_required_modifiers, and orderability. Large menus are capped — pass `filter` (case-insensitive substring on name/description/category) to narrow.",
+      "Fetch a restaurant's menu: returns menu_id (needed for cart adds and item details), store_is_open, the store's active promotions and which items qualify, order-ahead/schedule-ahead windows, and items with item_id, name, description, price, category, has_required_modifiers, and orderability. DoorDash sends at most 150 items: when missing_items is set, unlisted_categories names what was left out and store_url shows the full menu. Pass `filter` (case-insensitive substring on name/description/category) to narrow.",
     input_schema: {
       type: "object",
       properties: {

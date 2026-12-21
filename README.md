@@ -331,6 +331,8 @@ surface authenticates without a keychain or a browser.
 
 - **Search → menus → cart → preview → confirm → submit**, with the real
   fee/ETA quote (`order preview`) driving every recommendation.
+- **Dish search**: "who has shawarma?" reads the menus nearby and compares
+  prices, and says which menus DoorDash only sent in part
 - **Comparison shopping**: builds carts at up to 3 finalists, compares true
   totals + fee share + ETA, recommends one, deletes the losers.
 - **Fee tactics**: promo scanning with consent, pickup-vs-delivery comparison,
@@ -519,7 +521,7 @@ Independent of intent, DoorDash necessarily sees the API traffic itself
 |---|---|
 | `src/index.ts` | Terminal REPL surface (abort, cost lines, /cost) |
 | `src/web.ts` + `public/index.html` | Web surface: SSE streaming, cards, Stop, confirm modal, Origin guard |
-| `src/mcp.ts` | MCP stdio server: 38 tools + session context, instructions, elicitation gates |
+| `src/mcp.ts` | MCP stdio server: 39 tools + session context, instructions, elicitation gates |
 | `src/agent.ts` | System prompt + streaming tool loop (beta: context editing; web_search; usage) |
 | `src/tools.ts` | Tool schemas (strictified) + handlers; menu trimming/filtering |
 | `src/ddcli.ts` | `execFile` wrapper: envelope parsing, UI-field stripping, error mapping, bounded read-only retry |

@@ -67,11 +67,15 @@
     },
     {
       "name": "add_address",
-      "description": "Save a candidate from find_address to the user's DoorDash account AND make it the ACCOUNT-WIDE default deli…"
+      "description": "Save a candidate from find_address to the user's DoorDash account."
     },
     {
       "name": "search_restaurants",
       "description": "Search nearby restaurants by free-text query."
+    },
+    {
+      "name": "find_dish",
+      "description": "Find a specific dish across nearby restaurants and compare menu prices in one call."
     },
     {
       "name": "get_menu",
@@ -123,7 +127,7 @@
     },
     {
       "name": "get_order_history",
-      "description": "Past orders (default 50 orders / 90 days, max 100 / 365): store, items, total, order_uuid, is_reorderable,…"
+      "description": "Past orders (default 50 orders / 90 days, max 100 / 365): store, items (item_id, name, quantity), order_dat…"
     },
     {
       "name": "reorder",
@@ -131,7 +135,7 @@
     },
     {
       "name": "get_order_status",
-      "description": "Track a submitted order through its whole lifecycle: successful | pending (check again) | action_required (…"
+      "description": "Track a submitted order."
     },
     {
       "name": "get_receipt",
@@ -140,6 +144,30 @@
     {
       "name": "list_payment_methods",
       "description": "Saved cards + which is default."
+    },
+    {
+      "name": "set_default_payment_method",
+      "description": "Change the ACCOUNT-WIDE default card — persists across the DoorDash app/web and every future order."
+    },
+    {
+      "name": "find_item_across_retailers",
+      "description": "Compare ONE grocery/retail item's price across nearby stores — use when the user asks who has something che…"
+    },
+    {
+      "name": "get_meal_manager_calendars",
+      "description": "Corporate Meal Manager (DoorDash for Work) calendars and their dated group carts."
+    },
+    {
+      "name": "list_doubledash_options",
+      "description": "Stores whose items can join an EXISTING delivery with no extra delivery fee."
+    },
+    {
+      "name": "search_doubledash",
+      "description": "Search for a specific item across the stores that can join a placed order's delivery, when the suggested it…"
+    },
+    {
+      "name": "add_doubledash_item",
+      "description": "Add ONE item from an offered store to an existing delivery."
     },
     {
       "name": "list_promos",
