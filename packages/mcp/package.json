@@ -1,6 +1,6 @@
 {
   "name": "peckish-mcp",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "mcpName": "io.github.CydVilla/peckish",
   "description": "MCP server that lets Claude order food on DoorDash \u2014 search, compare real fee-included totals, build carts, and place orders behind a human approval dialog.",
   "type": "module",

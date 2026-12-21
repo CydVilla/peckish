@@ -6,16 +6,16 @@ versions follow semver (0.x: minor = features, patch = fixes). Each release on
 file's section for that version, every downloadable artifact, and a
 `SHA256SUMS.txt` to verify them.
 
-## [Unreleased]
+## [0.7.0] - 2026-12-21
 
 ### Added
 - **Dish search.** `find_dish` finds one dish across nearby restaurants and
   compares menu prices, cheapest first. DoorDash's own search matches cuisine
   rather than menus, so asking for shawarma returned places that don't sell it.
-  `find_dish` reads 10 menus by default (15 at most), accepts other spellings, and tolerates
-  a one-letter difference in long words (shawarma, shwarma). It reads two menus at
-  a time, stops as soon as DoorDash rate-limits, and returns what it has; asking
-  again after the pause checks the rest.
+  `find_dish` reads 10 menus by default (15 at most), accepts other spellings,
+  and tolerates a one-letter difference in long words (shawarma, shwarma). It
+  reads two menus at a time, stops as soon as DoorDash rate-limits, and returns
+  what it has; asking again after the pause checks the rest.
 - **What a cut-short menu left out.** DoorDash sends at most 150 items and
   dd-cli 0.2.6 has no way to fetch the rest. `get_menu` now names the categories
   that weren't sent and links to the full menu, and `find_dish` lists such stores
