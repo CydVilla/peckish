@@ -56,7 +56,50 @@ const reply = (structuredContent) => {
 /** The one value every containment test hunts for. */
 const GUEST_TOKEN = "gtok_secret_abc123";
 
+/** Windows as `order preview --help` (0.2.6) documents them. */
+const window = (day, hour) => ({
+  display_string: `${hour}:00-${hour}:20`,
+  range_min: `2026-10-${day}T${hour}:00:00Z`,
+  range_max: `2026-10-${day}T${hour}:20:00Z`,
+  midpoint_timestamp: `2026-10-${day}T${hour}:10:00Z`,
+});
+
 const RESPONSES = {
+  // FAKE_DD_CLI_PREVIEW: JSON merged over the response; its `quote` is merged
+  // over the quote.
+  "order preview": () => {
+    const { quote = {}, ...top } = JSON.parse(process.env.FAKE_DD_CLI_PREVIEW ?? "{}");
+    return {
+      success: true,
+      message: "Order preview generated successfully",
+      warning: "",
+      error_message: "",
+      placement_blocked: false,
+      payment_method: { card_id: "card_1", display_name: "Visa ending in 4242" },
+      ...top,
+      quote: {
+        net_total_before_tip: { display_string: "$24.49" },
+        delivery_address: { printable_address: "500 Main St, Springfield" },
+        store_order_cart: { fulfillment_type: "DELIVERY", is_consumer_pickup: false },
+        delivery_availability: {
+          asap_available: true,
+          scheduled_delivery_available: true,
+          available_days: [
+            {
+              day_timestamp: { year: 2026, month: 10, day: 15 },
+              time_windows: [15, 16, 17, 18, 19, 20].map((h) => window(15, h)),
+            },
+          ],
+        },
+        ...quote,
+      },
+    };
+  },
+
+  "payment-method list": () => ({
+    payment_methods: [{ card_id: "card_1", display_name: "Visa ending in 4242", is_default: true }],
+  }),
+
   "address list": () => ({
     addresses: [
       {
@@ -113,6 +156,7 @@ const RESPONSES = {
     store_id: "store_1",
     store_name: "Ramen House",
     menu_id: "menu_1",
+    message: process.env.FAKE_DD_CLI_MENU_MESSAGE ?? "Retrieved 2 items for store ID store_1",
     store_is_open: true,
     // Shapes below match dd-cli 0.2.5's `menu --help`, which names these
     // fields: promotions[] carries title/description/code, items reference
@@ -267,6 +311,19 @@ const RESPONSES = {
 
   "find-nearby-stores": () => ({ stores: [] }),
 };
+
+// How 0.2.6 refuses a scheduled time, as seen live: exit 7 with the reason.
+if (process.env.FAKE_DD_CLI_REFUSE_TIME && command === "order preview" && flag("--scheduled-time")) {
+  process.stderr.write(
+    'Error: {"success":false,"quote":{},"error_type":"CART_SCHEDULED_TIME_UNAVAILABLE","error_message":"CART_SCHEDULED_TIME_UNAVAILABLE: The scheduled delivery time is no longer available"}\n',
+  );
+  process.exit(7);
+}
+
+if (argv.includes("--beautify")) {
+  process.stdout.write("Total: $24.49\n");
+  process.exit(0);
+}
 
 const handler = RESPONSES[command];
 if (!handler) {
