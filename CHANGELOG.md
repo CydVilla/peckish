@@ -6,7 +6,7 @@ versions follow semver (0.x: minor = features, patch = fixes). Each release on
 file's section for that version, every downloadable artifact, and a
 `SHA256SUMS.txt` to verify them.
 
-## [Unreleased]
+## [0.6.1] - 2026-12-21
 
 ### Fixed
 - **The MCP server told Claude a placed order had not gone through.** Its
@@ -15,10 +15,10 @@ file's section for that version, every downloadable artifact, and a
   the submit tool itself already did.
 - **Scheduled orders were blind.** `preview_order` dropped the store's delivery
   windows. It now returns a few per day in `delivery_availability.scheduled_days`
-  and checks any requested time against the full list, because
-  DoorDash has quoted times the store doesn't offer. When it refuses one
-  instead (`CART_SCHEDULED_TIME_UNAVAILABLE`), that no longer surfaces as a bare
-  CLI error. Either way a bad time comes back as
+  and checks any requested time against the full list, because DoorDash
+  has quoted times the store doesn't offer. When it refuses one instead
+  (`CART_SCHEDULED_TIME_UNAVAILABLE`), that no longer surfaces as a bare CLI
+  error. Either way a bad time comes back as
   `scheduled_time_check.valid: false` with the nearest real windows.
 - **Previews hid problems.** `placement_blocked`, `warning` and the `error_*`
   fields can arrive beside `success: true`, and were discarded. They now come
@@ -26,11 +26,14 @@ file's section for that version, every downloadable artifact, and a
 - **Split work-budget payments were not itemized.** `payment_split` is passed
   through, and when a budget covers the whole order the card is left off the
   submit, as dd-cli asks; the old note said to send it.
+- **The MCP server told Claude to use popularity data.** dd-cli's `menu` help
+  asks agents not to use it. The instructions now say so, matching the README
+  and terminal app, and `get_menu` no longer returns those fields.
 
 ### Added
-- **A warning when a menu arrives incomplete.** DoorDash sends
-  at most 150 items. `get_menu` now says how many are missing, so an unlisted
-  item isn't reported as not sold.
+- **A warning when a menu arrives incomplete.** DoorDash sends at most
+  150 items. `get_menu` now says how many are missing, so an unlisted item
+  isn't reported as not sold.
 - **A warning when the quote is for a different address.** `order preview`
   always uses the account default, even after a search or menu lookup for
   another saved address. `preview_order` now returns `address_warning`.

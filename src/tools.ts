@@ -87,11 +87,6 @@ const CARRY_THROUGH_TOKENS = new Set([
   // which names it. Without this the menu trimmer dropped it while
   // get_menu's description promised the model it was there.
   "orderability",
-  // Confirmed live on 0.2.5: menu items carry is_popular, popularity_rank and
-  // popular_modifications. Peckish used to assert to the model that no
-  // popularity data exists while dropping these three fields.
-  "popular",
-  "popularity",
   "weight",
   "unit",
   "units",
@@ -1470,7 +1465,7 @@ const RAW_TOOLS: Anthropic.Tool[] = [
   {
     name: "get_menu",
     description:
-      "Fetch a restaurant's menu: returns menu_id (needed for cart adds and item details), store_is_open, the store's active promotions and which items qualify, order-ahead/schedule-ahead windows, and items with item_id, name, description, price, category, has_required_modifiers, orderability, and popularity (is_popular, popularity_rank, popular_modifications). Large menus are capped — pass `filter` (case-insensitive substring on name/description/category) to narrow.",
+      "Fetch a restaurant's menu: returns menu_id (needed for cart adds and item details), store_is_open, the store's active promotions and which items qualify, order-ahead/schedule-ahead windows, and items with item_id, name, description, price, category, has_required_modifiers, and orderability. Large menus are capped — pass `filter` (case-insensitive substring on name/description/category) to narrow.",
     input_schema: {
       type: "object",
       properties: {

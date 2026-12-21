@@ -529,11 +529,10 @@ test("classifyOrderStatus reports a missing status as not_found and terminal", (
   }
 });
 
-test("popularity keys carry through the menu trimmer", () => {
+test("popularity keys do not carry through the menu trimmer", () => {
   for (const k of ["is_popular", "popularity_rank", "popular_modifications"]) {
-    assert.equal(carriesSignal(k), true, `${k} must reach the model`);
+    assert.equal(carriesSignal(k), false, `${k} must not reach the model`);
   }
-  assert.equal(carriesSignal("popsicle_id"), false, "substring matches must not qualify");
 });
 
 // ---------------------------------------------------------------------------
