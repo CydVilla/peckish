@@ -11,6 +11,7 @@ import {
   ddJson,
   ddBeautify,
   getDefaultAddress,
+  listAddresses,
   invalidateDefaultAddress,
   ddCliAtLeast,
   ddCliVersion,
@@ -20,6 +21,15 @@ import {
   stripUiFields,
   DdCliError,
 } from "./ddcli.js";
+import {
+  checkScheduledTime,
+  paymentSplit,
+  previewProblems,
+  refusedScheduledTime,
+  SCHEDULED_TIME_REFUSED,
+  truncatedMenuTotal,
+  summarizeWindows,
+} from "./preview.js";
 import { guestToken, rememberGuest, listGuests, forgetCart } from "./guests.js";
 import { addPreference, removePreference, listPreferences } from "./prefs.js";
 import { confirmOrderPlacement, confirmAction } from "./confirm.js";
@@ -329,6 +339,39 @@ async function addressIdArgs(address_id?: string): Promise<string[]> {
 // Handlers
 // ---------------------------------------------------------------------------
 
+/**
+ * Which saved address the user was shopping for, when it was named explicitly.
+ *
+ * `order preview` has no --address-id: it quotes the account default whatever
+ * address the search and menu used. Remembering the address per store, and the
+ * store per cart, lets preview_order say so. In-memory only — after a restart
+ * the check is skipped, and the quote's own delivery_address still shows.
+ */
+const storeAddress = new Map<string, string>();
+const cartStore = new Map<string, string>();
+
+function noteStoreAddress(store_id: unknown, address_id: unknown): void {
+  if (store_id == null) return;
+  if (address_id) storeAddress.set(String(store_id), String(address_id));
+  else storeAddress.delete(String(store_id));
+}
+
+/** A warning when the quote is not for the address the user shopped for. */
+async function addressMismatch(cart_uuid: string, quoted: unknown): Promise<string | undefined> {
+  const store = cartStore.get(cart_uuid);
+  const intendedId = store && storeAddress.get(store);
+  if (!intendedId) return undefined;
+  try {
+    // Read fresh: the default may have been changed in the DoorDash app.
+    const addresses = await listAddresses();
+    const intended = addresses.find((a) => a.address_id === intendedId);
+    if (!intended || intended.is_default || intended.printable_address === quoted) return undefined;
+    return `This quote delivers to ${quoted ?? "the account's default address"}, but the search or menu for this store used ${intended.label ? `${intended.label} (${intended.printable_address})` : intended.printable_address}. Previews always use the account's default address. Do NOT submit until the user says which address they want; to use the other one, set_default_address (with their OK) and preview again.`;
+  } catch {
+    return undefined; // a failed lookup must not take the quote down with it
+  }
+}
+
 type Handler = (input: Record<string, any>) => Promise<string>;
 
 export const toolHandlers: Record<string, Handler> = {
@@ -440,10 +483,12 @@ export const toolHandlers: Record<string, Handler> = {
         : {}),
       ...carryThrough(s),
     }));
+    for (const s of stores) noteStoreAddress(s.store_id, address_id);
     return j({ stores, searched_near: location.searched_near });
   },
 
   async get_menu({ store_id, filter, address_id }) {
+    if (address_id) noteStoreAddress(store_id, address_id);
     const res = await ddJson(
       ["menu", "--store-id", String(store_id), ...(await addressIdArgs(address_id))],
       { retryOnce: true },
@@ -459,6 +504,8 @@ export const toolHandlers: Record<string, Handler> = {
           it.category?.toLowerCase().includes(needle),
       );
     }
+    const storeTotal = truncatedMenuTotal(res.message);
+    const missing = storeTotal != null && storeTotal > total ? storeTotal - total : 0;
     let note: string | undefined;
     if (items.length > MENU_ITEM_CAP) {
       note = `showing ${MENU_ITEM_CAP} of ${items.length} matching items — pass a narrower filter to see the rest`;
@@ -475,6 +522,12 @@ export const toolHandlers: Record<string, Handler> = {
       store_next_open_time: res.store_next_open_time,
       total_items: total,
       returned_items: items.length,
+      ...(missing
+        ? {
+            missing_items: missing,
+            incomplete_note: `DoorDash sent only ${total} of this store's ${storeTotal} items. An item that isn't listed may still be sold here: say the menu came back incomplete rather than that the store doesn't have it. Past orders (get_order_history, reorder) can still reach it.`,
+          }
+        : {}),
       // Store-level promotions and order-ahead windows (dd-cli >=0.2.4/0.2.5).
       ...carryThrough(res, ["items"]),
       ...(note ? { note } : {}),
@@ -544,7 +597,12 @@ export const toolHandlers: Record<string, Handler> = {
     // A guest never signs in: the host adds for them, tagged with their name
     // on the first add and with the token dd-cli returned on every add after.
     const isGuestAdd = Boolean(guest_first_name || guest_last_name);
-    if (!isGuestAdd) return j(await ddJson(args));
+    if (!isGuestAdd) {
+      const res = await ddJson(args);
+      const cart = cart_uuid ?? res.cart_uuid;
+      if (cart) cartStore.set(String(cart), String(store_id));
+      return j(res);
+    }
 
     // dd-cli's own constraints, enforced here so a mistake costs a clear
     // message instead of a rejected call the model has to interpret.
@@ -646,6 +704,7 @@ export const toolHandlers: Record<string, Handler> = {
   async delete_cart({ cart_uuid }) {
     const res = await ddJson(["cart", "delete", "--cart-uuid", String(cart_uuid)]);
     forgetCart(String(cart_uuid)); // the sub-carts died with it
+    cartStore.delete(String(cart_uuid));
     return j(res);
   },
 
@@ -667,11 +726,47 @@ export const toolHandlers: Record<string, Handler> = {
     // structured quote for programmatic fields, then the default card.
     // --fulfillment mutates the cart's mode, so it rides only on the first
     // call; the JSON re-read then reflects the already-updated mode.
-    const summary = await ddBeautify(
-      fulfillment ? [...base, "--fulfillment", String(fulfillment)] : base,
-    );
-    const raw = await ddJson(base, { retryOnce: true });
+    let summary: string;
+    let raw: Record<string, unknown>;
+    try {
+      summary = await ddBeautify(
+        fulfillment ? [...base, "--fulfillment", String(fulfillment)] : base,
+      );
+      raw = await ddJson(base, { retryOnce: true });
+    } catch (err) {
+      if (
+        !scheduled_time ||
+        !(err instanceof DdCliError) ||
+        !SCHEDULED_TIME_REFUSED.test(`${err.message} ${err.detail ?? ""}`)
+      )
+        throw err;
+      // Read the windows from an unscheduled preview, so the user gets times
+      // that work. Pickup is skipped: the windows describe delivery.
+      let availability: Record<string, any> | undefined;
+      if (fulfillment !== "pickup") {
+        try {
+          const asap = await ddJson(["order", "preview", "--cart-uuid", String(cart_uuid)], { retryOnce: true });
+          const q = (asap.quote ?? {}) as Record<string, any>;
+          if (q.store_order_cart?.is_consumer_pickup !== true) availability = q.delivery_availability;
+        } catch {
+          // No alternatives to offer; the refusal still stands.
+        }
+      }
+      return j({
+        success: false,
+        scheduled_time_check: refusedScheduledTime(String(scheduled_time), availability),
+      });
+    }
     const quote = (raw.quote ?? {}) as Record<string, any>;
+
+    const isPickup =
+      quote.store_order_cart?.is_consumer_pickup === true ||
+      /pickup/i.test(String(quote.store_order_cart?.fulfillment_type ?? ""));
+    const problems = previewProblems(raw);
+    const split = paymentSplit(raw);
+    const address_warning = isPickup
+      ? undefined
+      : await addressMismatch(String(cart_uuid), quote.delivery_address?.printable_address);
 
     const trimmedQuote = {
       net_total_before_tip: quote.net_total_before_tip?.display_string,
@@ -702,6 +797,7 @@ export const toolHandlers: Record<string, Handler> = {
             asap_minutes: quote.delivery_availability.asap_minutes_range_string,
             asap_pickup_available: quote.delivery_availability.asap_pickup_available,
             scheduled_delivery_available: quote.delivery_availability.scheduled_delivery_available,
+            scheduled_days: isPickup ? undefined : summarizeWindows(quote.delivery_availability),
             is_within_delivery_region: quote.delivery_availability.is_within_delivery_region,
             // v0.2.1: PRIORITY entry here means express delivery is offered;
             // the requested option arrives marked when --priority was passed.
@@ -753,10 +849,31 @@ export const toolHandlers: Record<string, Handler> = {
 
     return j({
       display_summary: summary,
+      ...(problems
+        ? {
+            problems,
+            problems_note:
+              "DoorDash reported these alongside the quote. Tell the user before anything else, and do not submit while placement_blocked is set or an error is present.",
+          }
+        : {}),
+      ...(address_warning ? { address_warning } : {}),
+      // The windows describe delivery, so a pickup time can't be held to them.
+      ...(scheduled_time && !isPickup
+        ? { scheduled_time_check: checkScheduledTime(String(scheduled_time), quote.delivery_availability) }
+        : {}),
       quote: trimmedQuote,
+      ...(split
+        ? {
+            payment_split: split,
+            payment_split_note:
+              split.coverage === "fully_covered"
+                ? "The work budget covers the whole order: name only the budget, and OMIT card_id at submit."
+                : "Before the user confirms, tell them what the budget covers, what they pay themselves, and which card pays it.",
+          }
+        : {}),
       default_card,
       ...(payment_note ? { payment_note } : {}),
-      ...(cardIdUsable
+      ...(cardIdUsable && split?.coverage !== "fully_covered"
         ? {
             card_note:
               "Priced on the requested card. Pass the SAME card_id to submit_order, or submit charges whatever the account default is at submit time.",
@@ -1520,12 +1637,12 @@ const RAW_TOOLS: Anthropic.Tool[] = [
   {
     name: "preview_order",
     description:
-      "Authoritative pricing + logistics for a cart (read-only, no charge): display_summary (show VERBATIM to the user), quote {net_total_before_tip = the real total, line_items fee breakdown, tips_suggestion (cents), delivery_availability ETAs, credits, PIN requirement, work budgets}, and default_card (name it by display_name). Re-run after ANY cart change. Pass include_work_benefits when the user mentions work/office/company/team/expense or delivers to a Work address. Budget checks: compare the user's cap against net_total_before_tip (tip adds on top).",
+      "Authoritative pricing + logistics for a cart (read-only, no charge): display_summary (show VERBATIM to the user), quote {net_total_before_tip = the real total, line_items fee breakdown, tips_suggestion (cents), delivery_availability ETAs and scheduled_days windows, credits, PIN requirement, work budgets}, and default_card (name it by display_name). When present, problems, address_warning and scheduled_time_check.valid=false must be resolved with the user before submit; payment_split says what a work budget covers. Re-run after ANY cart change. Pass include_work_benefits when the user mentions work/office/company/team/expense or delivers to a Work address. Budget checks: compare the user's cap against net_total_before_tip (tip adds on top).",
     input_schema: {
       type: "object",
       properties: {
         cart_uuid: str("Cart UUID"),
-        scheduled_time: str("ISO 8601 UTC (e.g. 2026-07-19T23:00:00Z) for scheduled delivery; omit for ASAP"),
+        scheduled_time: str("ISO 8601 UTC (e.g. 2026-07-19T23:00:00Z) for scheduled delivery; omit for ASAP. Use a window's scheduled_time from scheduled_days, or pass any time to have it checked (see scheduled_time_check)"),
         include_work_benefits: bool("Set on ANY work/company/team/expense signal"),
         selected_budget_id: str("Apply a specific work budget id from a prior preview"),
         fulfillment: {

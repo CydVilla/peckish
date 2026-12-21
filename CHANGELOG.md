@@ -6,6 +6,42 @@ versions follow semver (0.x: minor = features, patch = fixes). Each release on
 file's section for that version, every downloadable artifact, and a
 `SHA256SUMS.txt` to verify them.
 
+## [Unreleased]
+
+### Fixed
+- **The MCP server told Claude a placed order had not gone through.** Its
+  instructions still said to report success only on a status of "successful",
+  a value dd-cli dropped in 0.2.3. They now use `lifecycle.order_created`, as
+  the submit tool itself already did.
+- **Scheduled orders were blind.** `preview_order` dropped the store's delivery
+  windows. It now returns a few per day in `delivery_availability.scheduled_days`
+  and checks any requested time against the full list, because
+  DoorDash has quoted times the store doesn't offer. When it refuses one
+  instead (`CART_SCHEDULED_TIME_UNAVAILABLE`), that no longer surfaces as a bare
+  CLI error. Either way a bad time comes back as
+  `scheduled_time_check.valid: false` with the nearest real windows.
+- **Previews hid problems.** `placement_blocked`, `warning` and the `error_*`
+  fields can arrive beside `success: true`, and were discarded. They now come
+  back under `problems`.
+- **Split work-budget payments were not itemized.** `payment_split` is passed
+  through, and when a budget covers the whole order the card is left off the
+  submit, as dd-cli asks; the old note said to send it.
+
+### Added
+- **A warning when a menu arrives incomplete.** DoorDash sends
+  at most 150 items. `get_menu` now says how many are missing, so an unlisted
+  item isn't reported as not sold.
+- **A warning when the quote is for a different address.** `order preview`
+  always uses the account default, even after a search or menu lookup for
+  another saved address. `preview_order` now returns `address_warning`.
+
+### Notes
+- Checked live on 2026-12-21 against dd-cli 0.2.6, with a temporary cart that
+  was deleted: the menu warning, delivery windows, accepted and refused times,
+  and the address warning. `placement_blocked`, `warning` and `error_*` are
+  confirmed at the top level of the response, but were empty on that cart.
+  `payment_split` needs a work budget and has only been tested against the fake.
+
 ## [0.6.0] - 2026-10-27
 
 ### Fixed
