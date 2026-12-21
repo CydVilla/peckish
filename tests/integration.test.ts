@@ -291,12 +291,11 @@ test("order status is read from result.status, not the top level", async () => {
   assert.equal(res.result.actual_delivery_time, "2026-08-26T23:57:15.541Z");
 });
 
-test("menu items carry popularity, which Peckish used to deny existed", async () => {
+test("menus leave out popularity data, which dd-cli asks agents not to use", async () => {
   const res = await run("get_menu", { store_id: "store_1" });
   const ramen = res.items[0];
-  assert.equal(ramen.is_popular, true);
-  assert.equal(ramen.popularity_rank, 2);
-  assert.deepEqual(ramen.popular_modifications, ["extra chashu"]);
+  for (const k of ["is_popular", "popularity_rank", "popular_modifications"])
+    assert.ok(!(k in ramen), `${k} must not reach the model`);
 });
 
 test("order history omits the flag by default", async () => {
