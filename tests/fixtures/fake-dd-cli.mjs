@@ -325,6 +325,27 @@ if (argv.includes("--beautify")) {
   process.exit(0);
 }
 
+// Several stores at once, for find_dish. FAKE_DD_CLI_SEARCHES maps a query to
+// its stores; FAKE_DD_CLI_MENUS maps a store id to its menu, or to "fail".
+if (command === "search" && process.env.FAKE_DD_CLI_SEARCHES) {
+  const stores = JSON.parse(process.env.FAKE_DD_CLI_SEARCHES)[flag("-q")];
+  if (stores) reply({ stores });
+  process.stderr.write('{"error":{"code":"tool","message":"search refused"}}\n');
+  process.exit(7);
+}
+if (command === "menu" && process.env.FAKE_DD_CLI_MENUS) {
+  const menu = JSON.parse(process.env.FAKE_DD_CLI_MENUS)[flag("--store-id")];
+  if (menu === "limited") {
+    process.stderr.write(
+      '{"error":{"code":"rate_limited","message":"TOOL_RATE_LIMITED: Too many requests for user. Retry after 23 seconds. Do not retry sooner, and stop issuing parallel calls."}}\n',
+    );
+    process.exit(5);
+  }
+  if (menu && menu !== "fail") reply(menu);
+  process.stderr.write('{"error":{"code":"tool","message":"menu refused"}}\n');
+  process.exit(7);
+}
+
 const handler = RESPONSES[command];
 if (!handler) {
   process.stderr.write(`fake dd-cli: no canned response for "${command}"\n`);

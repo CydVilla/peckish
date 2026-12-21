@@ -275,6 +275,27 @@ export function isTransient(err: unknown): boolean {
   return /Input validation error|session_id|timed out|temporarily|try again|50\d/i.test(text);
 }
 
+/** Seconds DoorDash asked us to wait, from "Retry after 23 seconds". */
+export function retryAfterSeconds(err: unknown): number | null {
+  if (!(err instanceof DdCliError)) return null;
+  const m = `${err.message} ${err.detail ?? ""}`.match(/retry after (\d+)\s*s/i);
+  return m ? Number(m[1]) : null;
+}
+
+/** Longest rate-limit wait worth holding a tool call open for. */
+const MAX_RATE_LIMIT_WAIT_S = 10;
+
+/**
+ * How long to wait before the one retry, or null for no retry. A rate limit
+ * names its own wait ("do not retry sooner"): short ones are honoured, long or
+ * unstated ones go back to the caller, whose message carries the seconds.
+ */
+export function retryDelayMs(err: unknown): number | null {
+  if (!(err instanceof DdCliError) || err.code !== "rate_limited") return 1500;
+  const wait = retryAfterSeconds(err);
+  return wait != null && wait <= MAX_RATE_LIMIT_WAIT_S ? (wait + 1) * 1000 : null;
+}
+
 /**
  * Run a dd-cli command with --json-output and return the sanitized
  * structuredContent payload. Throws DdCliError on failure.
@@ -303,8 +324,9 @@ export async function ddJsonRaw(
   try {
     return await ddJsonOnce(args);
   } catch (err) {
-    if (opts.retryOnce && isTransient(err)) {
-      await sleep(1500);
+    const delay = opts.retryOnce && isTransient(err) ? retryDelayMs(err) : null;
+    if (delay != null) {
+      await sleep(delay);
       return ddJsonOnce(args);
     }
     throw err;
