@@ -116,6 +116,13 @@ const EXPORT_TOKEN_STEPS =
   `${DD_CLI_LINUX_MIN_VERSION}), then set DD_CLI_ACCESS_TOKEN to that token in the ` +
   "environment running Peckish and retry.";
 
+/** How to replace a sign-in before it runs out, by where dd-cli found it. */
+export function renewHint(source: string | undefined): string {
+  return source === "env"
+    ? `Mint a new token first: ${EXPORT_TOKEN_STEPS.replace(" and retry.", ", and restart Peckish.")}`
+    : "Run `dd-cli login` in a terminal to sign in again.";
+}
+
 /**
  * What to tell the user (and the model) when DoorDash sign-in isn't working.
  * Three distinct situations, three different fixes.

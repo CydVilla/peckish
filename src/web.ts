@@ -38,7 +38,7 @@ import {
   type SavedAddress,
 } from "./ddcli.js";
 import { setConfirmationProviders } from "./confirm.js";
-import { isAuthError, launchLogin, probeSignin } from "./signin.js";
+import { isAuthError, launchLogin, probeSignin, signinWarning } from "./signin.js";
 import { canBrowserSignin, platformId, signinHint } from "./platform.js";
 import { logEvent } from "./logger.js";
 import { listPreferences } from "./prefs.js";
@@ -145,6 +145,7 @@ async function handleMessage(text: string): Promise<void> {
       timezone,
       openCartsLine: bootCartsLine,
       ddCliVersion: await ddCliVersion(),
+      signinWarning: await signinWarning(),
     });
   }
   const stamped = `[${nowStamp()}] ${text}`;
@@ -387,6 +388,8 @@ async function completeBoot(): Promise<void> {
   bootCartsLine = carts;
   needsSignin = false;
   console.log(`✓ DoorDash sign-in ok${addressLine ? ` (${addressLine})` : ""}`);
+  const expiry = await signinWarning();
+  if (expiry) console.warn(`⚠ ${expiry}`);
   if (carts !== "none" && carts !== "unknown") console.log(`  open carts: ${carts}`);
 }
 

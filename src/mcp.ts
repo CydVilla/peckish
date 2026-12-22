@@ -19,9 +19,10 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { tools, toolHandlers } from "./tools.js";
 import { setConfirmationProviders } from "./confirm.js";
-import { getDefaultAddress, setCallIntent, ddCliVersion } from "./ddcli.js";
+import { getDefaultAddress, invalidateDefaultAddress, setCallIntent, ddCliVersion } from "./ddcli.js";
 import { listPreferences, preferencesFilePath } from "./prefs.js";
 import { ddCliVersionLine } from "./platform.js";
+import { isAuthError, signinWarning } from "./signin.js";
 
 const READ_ONLY = new Set([
   "list_addresses",
@@ -93,7 +94,7 @@ const INSTRUCTIONS = `Peckish orders food on DoorDash for the signed-in user. Op
 - WEIGHT-PRICED ITEMS: deli/butcher/produce items take a decimal quantity in their own unit and are charged by actual weight — say the total is an estimate. Items with merchant default modifications keep them unless the user wants it plain, which is default_handling "exact".
 - NEW ADDRESSES: check list_addresses first; only if it is genuinely not there, find_address the text the user gave, confirm the exact candidate (apartment/suite included), then add_address — which also makes it the account default and asks the user to approve.
 - Enterprise chains (Domino's, Sweetgreen, …) are orderable; still skip is_link_out stores.
-- SIGN-IN: when a tool fails with "sign-in is missing or expired", offer start_signin — after the user approves a confirmation dialog it opens the DoorDash sign-in in their browser and polls until it completes (call again on login_in_progress; it never opens a second window). Then retry what failed. Only point at running \`dd-cli login\` manually if they decline or the dialog is unavailable. On browser_signin_unavailable (headless Linux host, no browser) stop calling it and relay its note instead: mint a token with \`dd-cli export-token\` on a machine with a browser, set DD_CLI_ACCESS_TOKEN in the environment running Peckish, then retry.
+- SIGN-IN: if get_session_context returns signin_required or signin_warning, tell the user before anything else. When a tool fails with "sign-in is missing or expired", offer start_signin — after the user approves a confirmation dialog it opens the DoorDash sign-in in their browser and polls until it completes (call again on login_in_progress; it never opens a second window). Then retry what failed. Only point at running \`dd-cli login\` manually if they decline or the dialog is unavailable. On browser_signin_unavailable (headless Linux host, no browser) stop calling it and relay its note instead: mint a token with \`dd-cli export-token\` on a machine with a browser, set DD_CLI_ACCESS_TOKEN in the environment running Peckish, then retry.
 - Start sessions by calling get_session_context (address, saved dietary preferences, local time) and honor saved preferences; save new durable ones with save_preference.
 - POPULARITY: DoorDash asks agents not to use its popularity data. For "what's good here?" or best-sellers, say you don't have that data for this store, and suggest from the menu, price and the user's tastes instead.
 - Distances are meters (÷1609 for miles); is_link_out stores can't be ordered here; age-restricted carts need get_checkout_url — submit_order returning error_reason AGENTIC_RESTRICTED_ITEM_NOT_ALLOWED is that case, so hand over the checkout URL rather than retrying.`;
@@ -172,7 +173,7 @@ setConfirmationProviders({
 const contextTool = {
   name: "get_session_context",
   description:
-    "Load the user's ordering context: default delivery address, saved dietary/budget preferences, and current local time. Call once at the start of an ordering conversation.",
+    "Load the user's ordering context: default delivery address, saved dietary/budget preferences, current local time, and whether the DoorDash sign-in needs attention. Call once at the start of an ordering conversation.",
   input_schema: {
     type: "object" as const,
     properties: {
@@ -187,11 +188,32 @@ const contextTool = {
 };
 
 async function getSessionContext(): Promise<string> {
-  const def = await getDefaultAddress().catch(() => null);
+  // This server can outlive a sign-in by days, and the cached address would hide
+  // that. A fresh read per conversation doubles as the sign-in check.
+  invalidateDefaultAddress();
+  let def: Awaited<ReturnType<typeof getDefaultAddress>> = null;
+  let failure: unknown;
+  try {
+    def = await getDefaultAddress();
+  } catch (err) {
+    failure = err;
+  }
+  const rejected = isAuthError(failure);
+  const warning = rejected ? null : await signinWarning();
   return JSON.stringify({
+    ...(rejected
+      ? {
+          signin_required: `${(failure as Error).message} Tell the user now, before searching, and offer the start_signin tool.`,
+        }
+      : {}),
+    ...(warning ? { signin_warning: `${warning} Tell the user once, up front.` } : {}),
     default_address: def
       ? { label: def.label, printable_address: def.printable_address, is_default: true }
-      : "unknown — DoorDash sign-in may be needed (offer the start_signin tool; manual fallback: `dd-cli login` in a terminal)",
+      : rejected
+        ? "unknown until the user signs in"
+        : failure
+          ? `unknown — the lookup failed: ${failure instanceof Error ? failure.message : String(failure)}`
+          : "none set — ask where to deliver",
     saved_preferences: listPreferences(),
     preferences_file: preferencesFilePath(),
     dd_cli_version: ddCliVersionLine(await ddCliVersion().catch(() => null)),

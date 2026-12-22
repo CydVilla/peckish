@@ -162,6 +162,7 @@ export function buildSessionContext(opts: {
   timezone: string;
   openCartsLine?: string | null;
   ddCliVersion?: string | null;
+  signinWarning?: string | null;
 }): string {
   return [
     `<session_context>`,
@@ -169,6 +170,7 @@ export function buildSessionContext(opts: {
     `Timezone: ${opts.timezone}`,
     `Open carts at session start: ${opts.openCartsLine ?? "unknown"}`,
     `dd-cli version: ${ddCliVersionLine(opts.ddCliVersion)}`,
+    ...(opts.signinWarning ? [`Sign-in warning (tell the user once, up front): ${opts.signinWarning}`] : []),
     `Saved preferences:`,
     preferencesForPrompt(),
     `</session_context>`,

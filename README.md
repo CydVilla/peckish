@@ -314,7 +314,9 @@ surface authenticates without a keychain or a browser.
 - **That token is live access to your DoorDash account** — it can place real
   orders. Treat it like a password: keep it in your runtime's secret store, not
   in an image layer, a `docker run -e` in your shell history, or a committed
-  `.env`. Mint a fresh one with `dd-cli export-token` when it expires.
+  `.env`. It lasts about 72 hours;
+  Peckish warns you at the start of a chat once less than a day is left. Mint a
+  fresh one with `dd-cli export-token` and restart Peckish.
 - **The order gate does not change.** Placing an order still needs your
   explicit approval on the surface you're using (typed `yes`, the web modal, or
   the MCP dialog) — headless means no browser, not unattended ordering.

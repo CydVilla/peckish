@@ -11,12 +11,56 @@
  * succeed, and hands back the DD_CLI_ACCESS_TOKEN instructions.
  */
 import { spawn } from "node:child_process";
-import { ddJson, DdCliError, resolveDdCliPath } from "./ddcli.js";
-import { canBrowserSignin, signinHint } from "./platform.js";
+import { ddCliAtLeast, ddJson, DdCliError, resolveDdCliPath } from "./ddcli.js";
+import { canBrowserSignin, renewHint, signinHint } from "./platform.js";
 
 /** Matches the message ddcli.ts attaches to missing/expired-credential failures. */
 export function isAuthError(err: unknown): boolean {
   return err instanceof DdCliError && /sign-in is missing or expired/i.test(err.message);
+}
+
+/** `dd-cli auth status` (0.2.6): local state only, no network call. */
+export interface AuthStatus {
+  source?: string;
+  expires_at?: string;
+  expired?: boolean | string;
+  has_refresh_token?: boolean;
+}
+
+/** An exported token lasts about 72 hours, so a day is fair notice. */
+const EXPIRY_NOTICE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * A warning when the sign-in will stop working soon and nothing will renew it.
+ *
+ * A desktop sign-in carries a refresh token and renews itself; its expires_at is
+ * only the current ~3-day access token, and dd-cli doesn't say when renewal
+ * itself ends. Warning on that date would cry wolf, so those are left alone and
+ * a rejected one is reported when DoorDash rejects it.
+ */
+export function expiryWarning(status: AuthStatus, now = Date.now()): string | null {
+  if (status.has_refresh_token === true) return null;
+  const at = Date.parse(String(status.expires_at ?? ""));
+  if (Number.isNaN(at) || at - now > EXPIRY_NOTICE_MS) return null;
+  const hint = renewHint(status.source);
+  if (at <= now) return `The DoorDash sign-in has expired. ${hint}`;
+  const minutes = Math.floor((at - now) / 60_000);
+  const left =
+    minutes >= 120
+      ? `about ${Math.floor(minutes / 60)} hours`
+      : `${Math.max(1, minutes)} minute${minutes > 1 ? "s" : ""}`;
+  return `The DoorDash sign-in expires in ${left} and won't renew itself. ${hint}`;
+}
+
+/** Best-effort: never throws, and says nothing when it can't tell. */
+export async function signinWarning(): Promise<string | null> {
+  try {
+    if (!(await ddCliAtLeast("0.2.6"))) return null;
+    return expiryWarning((await ddJson(["auth", "status"])) as AuthStatus);
+  } catch {
+    // A missing or rejected sign-in fails the next real call, which says so.
+    return null;
+  }
 }
 
 let loginChild: ReturnType<typeof spawn> | null = null;

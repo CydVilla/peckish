@@ -65,6 +65,8 @@ const window = (day, hour) => ({
 });
 
 const RESPONSES = {
+  "auth status": () => JSON.parse(process.env.FAKE_DD_CLI_AUTH ?? '{"source":"keychain","has_refresh_token":true}'),
+
   // FAKE_DD_CLI_PREVIEW: JSON merged over the response; its `quote` is merged
   // over the quote.
   "order preview": () => {
@@ -323,6 +325,12 @@ if (process.env.FAKE_DD_CLI_REFUSE_TIME && command === "order preview" && flag("
 if (argv.includes("--beautify")) {
   process.stdout.write("Total: $24.49\n");
   process.exit(0);
+}
+
+// A sign-in DoorDash rejects, as 0.2.6 reports it.
+if (process.env.FAKE_DD_CLI_REJECT_AUTH && command === "address list") {
+  process.stderr.write('{"error":{"code":"auth_forbidden","message":"access denied"}}\n');
+  process.exit(3);
 }
 
 // Several stores at once, for find_dish. FAKE_DD_CLI_SEARCHES maps a query to

@@ -6,6 +6,21 @@ versions follow semver (0.x: minor = features, patch = fixes). Each release on
 file's section for that version, every downloadable artifact, and a
 `SHA256SUMS.txt` to verify them.
 
+## [Unreleased]
+
+### Added
+- **A warning before a sign-in runs out.** With a sign-in that can't renew
+  itself, such as a `DD_CLI_ACCESS_TOKEN` in a container, Peckish says so at the
+  start of a chat once less than 24 hours are left (needs dd-cli 0.2.6). A
+  normal `dd-cli login` renews itself and dd-cli doesn't say when that stops
+  working, so there is no advance warning for those.
+
+### Fixed
+- **A rejected sign-in is reported at the start of a chat.** The MCP server's
+  session context only hinted that sign-in "may be needed", and a remembered
+  address could hide the problem entirely. It now checks each time and says so,
+  and no longer blames sign-in for other failures.
+
 ## [0.7.0] - 2026-12-21
 
 ### Added

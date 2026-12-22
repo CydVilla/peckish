@@ -28,7 +28,7 @@ import {
   DdCliError,
   resolveDdCliPath,
 } from "./ddcli.js";
-import { isAuthError, launchLogin, waitForSignin } from "./signin.js";
+import { isAuthError, launchLogin, signinWarning, waitForSignin } from "./signin.js";
 import { canBrowserSignin, platformId, signinHint } from "./platform.js";
 import { registerTerminalProviders } from "./confirm.js";
 import { listPreferences, preferencesFilePath } from "./prefs.js";
@@ -117,6 +117,8 @@ async function main(): Promise<void> {
   const addressLine = await preflightWithAssist();
   const cartsLine = await openCartsLine();
   console.log(green("ok"));
+  const expiry = await signinWarning();
+  if (expiry) console.log(amber(`⚠ ${expiry}`));
   if (addressLine) console.log(dim(`delivering to: ${addressLine}`));
   if (cartsLine !== "none" && cartsLine !== "unknown")
     console.log(dim(`open carts: ${cartsLine}`));
@@ -149,6 +151,7 @@ async function main(): Promise<void> {
     timezone,
     openCartsLine: cartsLine,
     ddCliVersion: await ddCliVersion(),
+    signinWarning: expiry,
   });
 
   let history: ChatMessage[] = [];
