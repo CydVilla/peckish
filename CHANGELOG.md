@@ -6,7 +6,7 @@ versions follow semver (0.x: minor = features, patch = fixes). Each release on
 file's section for that version, every downloadable artifact, and a
 `SHA256SUMS.txt` to verify them.
 
-## [Unreleased]
+## [0.7.1] - 2026-12-21
 
 ### Added
 - **A warning before a sign-in runs out.** With a sign-in that can't renew
